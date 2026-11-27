@@ -1,0 +1,169 @@
+name: Build & Release Windows Setup.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+  schedule:
+    - cron: '15 3 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build Windows x64 Setup.exe Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync Upstream (mao168/trader-analyzer) with Custom Desktop Protection
+        shell: pwsh
+        run: |
+          $backupDir = Join-Path $env:RUNNER_TEMP "custom_desktop_backup"
+          New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+          $protectedPaths = @(
+            "desktop_gui",
+            "installer",
+            "launcher.py",
+            "requirements-desktop.txt",
+            "README.md",
+            ".github/workflows/release-exe.yml"
+          )
+          foreach ($p in $protectedPaths) {
+            if (Test-Path $p) {
+              $dest = Join-Path $backupDir $p
+              New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) | Out-Null
+              Copy-Item -Path $p -Destination $dest -Recurse -Force
+            }
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/mao168/trader-analyzer.git 2>$null
+          git fetch upstream
+          $upstreamBranch = "upstream/main"
+          git merge $upstreamBranch --no-edit -X ours 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            git merge --abort 2>$null
+          }
+
+          foreach ($p in $protectedPaths) {
+            $src = Join-Path $backupDir $p
+            if (Test-Path $src) {
+              Copy-Item -Path $src -Destination $p -Recurse -Force
+            }
+          }
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python Dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-desktop.txt
+
+      - name: Generate Multi-Size 256px App Icons & Pre-build Demo Data
+        shell: pwsh
+        run: |
+          python -m desktop_gui.icon_gen
+          python launcher.py --mode generate-demo
+
+      - name: Build PyInstaller Directory Distribution (--onedir --noconsole)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean --onedir --noconsole `
+            --name "TraderAnalyzer" `
+            --icon "assets/app_icon.ico" `
+            --add-data "assets;assets" `
+            --add-data "desktop_gui;desktop_gui" `
+            --add-data "scripts;scripts" `
+            --add-data "data;data" `
+            --add-data "trader_profile_analysis.json;." `
+            --add-data "bitmex_executions.csv;." `
+            --add-data "bitmex_orders.csv;." `
+            --add-data "bitmex_trades.csv;." `
+            --add-data "bitmex_wallet_history.csv;." `
+            --add-data "bitmex_account_summary.json;." `
+            --exclude-module "PySide6.QtWebEngineWidgets" `
+            --exclude-module "PySide6.QtWebEngineCore" `
+            --exclude-module "PySide6.Qt3DCore" `
+            --exclude-module "PySide6.Qt3DRender" `
+            --exclude-module "PySide6.QtQuick" `
+            --exclude-module "PySide6.QtQml" `
+            launcher.py
+
+          Copy-Item -Path "assets" -Destination "dist/TraderAnalyzer/assets" -Recurse -Force
+          Copy-Item -Path "data" -Destination "dist/TraderAnalyzer/data" -Recurse -Force
+          Copy-Item -Path "scripts" -Destination "dist/TraderAnalyzer/scripts" -Recurse -Force
+          Copy-Item -Path "trader_profile_analysis.json" -Destination "dist/TraderAnalyzer/" -Force
+          Copy-Item -Path "bitmex_executions.csv" -Destination "dist/TraderAnalyzer/" -Force
+          Copy-Item -Path "bitmex_orders.csv" -Destination "dist/TraderAnalyzer/" -Force
+          Copy-Item -Path "bitmex_trades.csv" -Destination "dist/TraderAnalyzer/" -Force
+          Copy-Item -Path "bitmex_wallet_history.csv" -Destination "dist/TraderAnalyzer/" -Force
+          Copy-Item -Path "bitmex_account_summary.json" -Destination "dist/TraderAnalyzer/" -Force
+
+      - name: Run Packaged Executable Self-Test (--mode self-test)
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $exePath = ".\dist\TraderAnalyzer\TraderAnalyzer.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Packaged executable not found: $exePath"
+            exit 1
+          }
+          Write-Host "Running packaged self-test on $exePath ..."
+          $proc = Start-Process -FilePath $exePath -ArgumentList "--mode self-test" -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "Self-test failed with exit code $($proc.ExitCode)"
+            exit $proc.ExitCode
+          }
+          Write-Host "Self-test succeeded with exit code 0!"
+
+      - name: Compile Inno Setup Windows Installer (TraderAnalyzer-Setup-win64.exe)
+        shell: pwsh
+        run: |
+          iscc "installer\trader-analyzer.iss"
+          $installerPath = "dist\installer\TraderAnalyzer-Setup-win64.exe"
+          if (-not (Test-Path $installerPath)) {
+            Write-Error "Installer was not generated: $installerPath"
+            exit 1
+          }
+          $sizeMB = [math]::Round((Get-Item $installerPath).Length / 1MB, 2)
+          Write-Host "Successfully built $installerPath ($sizeMB MB)"
+
+      - name: Publish Release to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.0
+          name: "交易员扮演法智能分析平台 v2.1.0 (Windows 64位本地安装版 Setup.exe)"
+          body: |
+            ## 交易员扮演法智能分析平台 (Trader Role-Play Analyzer) v2.1.0 — Windows 64位本地专业安装版
+
+            ### ✨ 核心深化升级亮点
+            1. **标准 Windows 安装程序 (`TraderAnalyzer-Setup-win64.exe`)**：基于 PyInstaller `--onedir` 高速目录构建与全中文 Inno Setup 现代安装向导，支持自定义安装路径、自动创建桌面与开始菜单快捷方式、标准 Windows 控制面板卸载，秒级冷启动、零控制台黑窗闪烁。
+            2. **100% 原项目功能完整保留并纯原生桌面化**：
+               - 📊 **数据概览与多周期 K 线主图**：账户保证金与实时持仓卡片、8 项核心绩效指标、限价/市价/撤单结构条、日度权益曲线与峰值回撤图、月度已实现盈亏归因图，以及支持 `1m ~ 1w` 8 个周期与买卖执行箭头标记 (`BUY ▲ / SELL ▼`) 的原生 K 线图表。
+               - 🎮 **扮演学习训练舱 (Role-Play Learning)**：支持**真实历史仓位实战**与**精选演示教程 (`DEMO_SESSIONS`)** 双模式，盲测决策前 K 线切片、交易员思路提示开关、`买入 / 卖出 / 观望` 即时评分、`0.5x ~ 3x` 自动回放与 **AI 导师深度拆解本笔交易心法**。
+               - 🧠 **AI 操作预测中心 (AI Action Prediction)**：基于 RSI(14)、24h 价格波动率与历史相似情境聚类匹配，输出下一步操作预测、置信度、预测理由、模式统计与相似历史行情表，并支持调用大模型深度推演挂单与止损方案。
+               - 👤 **交易员五维画像分析 (Trader Profile)**：内置原项目 **43,021 笔真实 BitMEX 历史订单画像档案 (+89.60 BTC 净盈利)** 并支持基于本地 CSV 实时重算，涵盖胜率、盈亏比、夏普比率、最大回撤、24 小时 UTC 活跃度分布图、核心优势、待改进点与 AI 诊断研报。
+               - 📈 **仓位历史与生命周期时间线 (Position Sessions & Timeline)**：精确支持反向合约 (`XBTUSD`) 与线性合约 (`ETHUSD`) 盈亏核算及多空直接反手 (`Position Flip`) 拆分，点击任意仓位即可查看聚焦 K 线切片与逐笔加减仓持仓量演变时间线。
+               - 📋 **交易记录与原项目五大工具脚本**：内置 `generate_demo_data`、`verify_positions`、`download_ohlcv`、`analyze_trader_profile`、`verify_exchange` 一键图形化执行。
+            3. **🔌 多数据源 API 配置中心**：支持 BitMEX 实盘/Testnet、Hyperliquid 链上聪明钱 (`0x` 地址免密钥追踪)、Binance、OKX、Bybit、CoinGecko 与本地 CSV 仓库可视化配置、`.env.local` 自动同步与一键连通性测试。
+            4. **🤖 本地与主流云端大模型中心 + 本地兼容 API 网关 (`127.0.0.1:8787`)**：原生支持本地免密钥 **Ollama / LM Studio / vLLM** 及 **DeepSeek / 通义千问 / 硅基流动 / 智谱 GLM / Moonshot Kimi / OpenAI / Claude / Gemini**，并在后台提供 `/health`、`/v1/models`、`/v1/chat/completions` 与 `/api/trades`、`/api/ohlcv`、`/api/profile` 接口。
+          files: |
+            dist/installer/TraderAnalyzer-Setup-win64.exe
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
