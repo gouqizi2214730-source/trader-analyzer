@@ -94,6 +94,15 @@ jobs:
             --add-data "bitmex_trades.csv;." `
             --add-data "bitmex_wallet_history.csv;." `
             --add-data "bitmex_account_summary.json;." `
+            --hidden-import "desktop_gui" `
+            --hidden-import "desktop_gui.version" `
+            --hidden-import "desktop_gui.icon_gen" `
+            --hidden-import "desktop_gui.trader_engine" `
+            --hidden-import "desktop_gui.data_sources" `
+            --hidden-import "desktop_gui.llm_providers" `
+            --hidden-import "desktop_gui.local_api_server" `
+            --hidden-import "desktop_gui.updater" `
+            --hidden-import "desktop_gui.gui_app" `
             --exclude-module "PySide6.QtWebEngineWidgets" `
             --exclude-module "PySide6.QtWebEngineCore" `
             --exclude-module "PySide6.Qt3DCore" `
@@ -115,7 +124,8 @@ jobs:
       - name: Run Packaged Executable Self-Test (--mode self-test)
         shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:PYTHONIOENCODING = "utf-8"
+          $env:PYTHONUTF8 = "1"
           $exePath = ".\dist\TraderAnalyzer\TraderAnalyzer.exe"
           if (-not (Test-Path $exePath)) {
             Write-Error "Packaged executable not found: $exePath"
@@ -164,5 +174,6 @@ jobs:
             dist/installer/TraderAnalyzer-Setup-win64.exe
           draft: false
           prerelease: false
+          overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

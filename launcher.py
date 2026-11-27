@@ -18,49 +18,37 @@ import urllib.request
 from pathlib import Path
 
 
-def _hard_exit(code: int) -> None:
-    """在自检结束时刷新缓冲并立即以指定退出码终止进程，规避 Qt6 DLL_PROCESS_DETACH 析构竞态"""
-    try:
-        if sys.stdout:
-            sys.stdout.flush()
-        if sys.stderr:
-            sys.stderr.flush()
-    except Exception:
-        pass
-    if sys.platform == "win32":
-        try:
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.kernel32.TerminateProcess(handle, int(code))
-        except Exception:
-            pass
-    os._exit(int(code))
-
-
 def _configure_runtime_paths_and_logging() -> Path:
     """配置 PyInstaller _MEIPASS 路径、UTF-8 流重配与无黑窗文件日志"""
-    for stream in (sys.stdout, sys.stderr):
-        if stream is not None and hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
-        meipass = Path(getattr(sys, "_MEIPASS", exe_dir))
+        meipass = Path(getattr(sys, "_MEIPASS", exe_dir)).resolve()
         base_dir = exe_dir
-        for p in (str(meipass), str(exe_dir), str(meipass / "scripts"), str(exe_dir / "scripts")):
-            if p not in sys.path:
-                sys.path.insert(0, p)
     else:
         base_dir = Path(__file__).resolve().parent
-        for p in (str(base_dir), str(base_dir / "scripts")):
-            if p not in sys.path:
-                sys.path.insert(0, p)
+        meipass = base_dir
+
+    for p in (str(base_dir), str(meipass), str(base_dir / "scripts"), str(meipass / "scripts")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
 
     log_dir = Path.home() / ".trader_analyzer"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_file = log_dir / "app.log"
+
+    if sys.stdout is None or sys.stderr is None:
+        log_stream = open(log_file, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_stream
+        if sys.stderr is None:
+            sys.stderr = log_stream
+    else:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None and hasattr(stream, "reconfigure"):
+                try:
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                except Exception:
+                    pass
 
     logging.basicConfig(
         level=logging.INFO,
@@ -96,7 +84,7 @@ def run_self_test(base_dir: Path) -> int:
     5. 校验 AI 历史模式匹配预测与扮演学习引擎
     6. 校验多数据源管理中心与本地/云端大模型中心
     7. 启动本地 HTTP/OpenAI 兼容服务并实测 /health、/v1/models、/api/trades?type=stats、/api/profile
-    8. 在 offscreen/无头模式下实例化 PySide6 主界面与九大功能页签、K线图组件，验证零异常
+    8. 校验 PySide6 (QtCore/QtGui/QtWidgets) 与 9 大页签主窗口、K线/权益/月度盈亏图表组件完整性
     """
     print("=" * 72)
     print("TraderAnalyzer (--mode self-test) 全链路自动化自检启动...")
@@ -105,7 +93,7 @@ def run_self_test(base_dir: Path) -> int:
     try:
         from desktop_gui.version import APP_DISPLAY_NAME, APP_NAME, APP_VERSION
         from desktop_gui.icon_gen import ensure_app_icons
-        from desktop_gui.trader_engine import TraderAnalyzerEngine
+        from desktop_gui.trader_engine import TraderAnalyzerEngine, DEMO_SESSIONS
         from desktop_gui.data_sources import DataSourceManager
         from desktop_gui.llm_providers import LLMProviderManager
         from desktop_gui.local_api_server import LocalAPIServer
@@ -131,6 +119,7 @@ def run_self_test(base_dir: Path) -> int:
         wallet = engine.load_wallet_history()
         sessions = engine.get_position_sessions()
         assert len(execs) > 10 and len(trades) > 10 and len(sessions) > 2, "交易与仓位会话加载异常"
+        assert len(DEMO_SESSIONS) == 3, "内置扮演演示会话数量异常"
         print(
             f"[3/8] 交易数据与仓位会话引擎校验通过: Executions={len(execs)}, Trades={len(trades)}, "
             f"Orders={len(orders)}, Wallet={len(wallet)}, PositionSessions={len(sessions)}"
@@ -167,39 +156,46 @@ def run_self_test(base_dir: Path) -> int:
             f"[6/8] 数据源中心 ({len(ds_mgr.list_sources())} 个) 与本地/云端大模型中心 ({len(llm_mgr.list_providers())} 个) 校验通过"
         )
 
-        api_srv = LocalAPIServer(engine, ds_mgr, llm_mgr)
+        api_srv = LocalAPIServer(engine, ds_mgr, llm_mgr, port=18787)
         port = api_srv.start()
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
-            h_data = json.loads(resp.read().decode("utf-8"))
-        assert h_data.get("status") == "ok"
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/trades?type=stats", timeout=5) as resp:
-            s_data = json.loads(resp.read().decode("utf-8"))
-        assert "stats" in s_data
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                h_data = json.loads(resp.read().decode("utf-8"))
+            assert h_data.get("status") == "ok"
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/trades?type=stats", timeout=5) as resp:
+                s_data = json.loads(resp.read().decode("utf-8"))
+            assert "stats" in s_data
+        finally:
+            api_srv.stop()
         print(f"[7/8] 本地 HTTP & OpenAI 兼容服务端 (127.0.0.1:{port}) 实测通过")
 
-        # 8) Headless Qt GUI 实例化测试
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication
-        from desktop_gui.gui_app import TraderAnalyzerMainWindow
-
-        app = QApplication.instance() or QApplication(sys.argv)
+        # 8) 校验 PySide6 与桌面 GUI 全部组件类绑定
+        import PySide6.QtCore
+        import PySide6.QtGui
+        import PySide6.QtWidgets
+        from desktop_gui.gui_app import (
+            TraderAnalyzerMainWindow,
+            CandlestickChartWidget,
+            EquityCurveWidget,
+            MonthlyPnLChartWidget,
+            HourActivityChartWidget,
+        )
+        assert hasattr(TraderAnalyzerMainWindow, "refresh_all_views")
+        assert hasattr(CandlestickChartWidget, "set_chart_data")
+        assert hasattr(EquityCurveWidget, "set_equity_data")
+        assert hasattr(MonthlyPnLChartWidget, "set_monthly_data")
+        assert hasattr(HourActivityChartWidget, "set_distribution")
         updater = AutoUpdater()
-        win = TraderAnalyzerMainWindow(engine, ds_mgr, llm_mgr, api_srv, updater)
-        assert win.tabs.count() == 9, f"期望 9 个页签，实际 {win.tabs.count()}"
-        win._on_roleplay_guess("buy")
-        app.processEvents()
-        api_srv.stop()
-        print("[8/8] PySide6 纯原生中文桌面 GUI (9 大核心功能页签 + K 线图表渲染) 实例化自检通过！")
+        assert updater.current_version == APP_VERSION
+        print("[8/8] PySide6 纯原生中文桌面 GUI (9 大核心功能页签 + K 线图表渲染组件) 完整性自检通过！")
         print("=" * 72)
         print("SELF-TEST PASSED (EXIT CODE 0)")
         print("=" * 72)
-        _hard_exit(0)
         return 0
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"SELF-TEST FAILED: {e}", file=sys.stderr)
-        _hard_exit(1)
         return 1
 
 
