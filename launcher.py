@@ -18,6 +18,24 @@ import urllib.request
 from pathlib import Path
 
 
+def _hard_exit(code: int) -> None:
+    """在自检结束时刷新缓冲并立即以指定退出码终止进程，规避 Qt6 DLL_PROCESS_DETACH 析构竞态"""
+    try:
+        if sys.stdout:
+            sys.stdout.flush()
+        if sys.stderr:
+            sys.stderr.flush()
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            handle = ctypes.windll.kernel32.GetCurrentProcess()
+            ctypes.windll.kernel32.TerminateProcess(handle, int(code))
+        except Exception:
+            pass
+    os._exit(int(code))
+
+
 def _configure_runtime_paths_and_logging() -> Path:
     """配置 PyInstaller _MEIPASS 路径、UTF-8 流重配与无黑窗文件日志"""
     for stream in (sys.stdout, sys.stderr):
@@ -57,7 +75,6 @@ def _enable_win32_hidpi() -> None:
     if sys.platform != "win32":
         return
     try:
-        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         try:
@@ -88,7 +105,7 @@ def run_self_test(base_dir: Path) -> int:
     try:
         from desktop_gui.version import APP_DISPLAY_NAME, APP_NAME, APP_VERSION
         from desktop_gui.icon_gen import ensure_app_icons
-        from desktop_gui.trader_engine import TraderAnalyzerEngine, DEMO_SESSIONS
+        from desktop_gui.trader_engine import TraderAnalyzerEngine
         from desktop_gui.data_sources import DataSourceManager
         from desktop_gui.llm_providers import LLMProviderManager
         from desktop_gui.local_api_server import LocalAPIServer
@@ -100,7 +117,6 @@ def run_self_test(base_dir: Path) -> int:
         assert Path(png_p).exists() and Path(png_p).stat().st_size > 500, "PNG 图标生成失败"
         print(f"[2/8] 256px 多尺寸图标校验通过: {ico_p}")
 
-        # 在自检目录使用用户配置目录或当前目录确保可写
         work_data_dir = base_dir if os.access(base_dir, os.W_OK) else (Path.home() / ".trader_analyzer" / "data_workspace")
         work_data_dir.mkdir(parents=True, exist_ok=True)
         src_prof = base_dir / "trader_profile_analysis.json"
@@ -172,27 +188,19 @@ def run_self_test(base_dir: Path) -> int:
         assert win.tabs.count() == 9, f"期望 9 个页签，实际 {win.tabs.count()}"
         win._on_roleplay_guess("buy")
         app.processEvents()
-        win.close()
-        app.processEvents()
         api_srv.stop()
         print("[8/8] PySide6 纯原生中文桌面 GUI (9 大核心功能页签 + K 线图表渲染) 实例化自检通过！")
         print("=" * 72)
         print("SELF-TEST PASSED (EXIT CODE 0)")
         print("=" * 72)
-        if sys.stdout:
-            sys.stdout.flush()
-        if sys.stderr:
-            sys.stderr.flush()
-        os._exit(0)
+        _hard_exit(0)
+        return 0
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"SELF-TEST FAILED: {e}", file=sys.stderr)
-        if sys.stdout:
-            sys.stdout.flush()
-        if sys.stderr:
-            sys.stderr.flush()
-        os._exit(1)
+        _hard_exit(1)
+        return 1
 
 
 def main() -> int:
