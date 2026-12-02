@@ -60,6 +60,16 @@ jobs:
               Copy-Item -Path $src -Destination $p -Recurse -Force
             }
           }
+          if ((git status --porcelain).Length -gt 0) {
+            git add -A
+            git commit -m "chore(sync): auto-sync upstream mao168/trader-analyzer [skip ci]" || $true
+            git push origin HEAD:main || $true
+          }
+          $verNum = "2.1.${{ github.run_number }}"
+          (Get-Content "desktop_gui/version.py" -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION = `"$verNum`"" | Set-Content "desktop_gui/version.py" -Encoding UTF8
+          if (Test-Path "installer/trader-analyzer.iss") {
+            (Get-Content "installer/trader-analyzer.iss" -Raw) -replace 'AppVersion=.*', "AppVersion=$verNum" | Set-Content "installer/trader-analyzer.iss" -Encoding UTF8
+          }
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -154,8 +164,9 @@ jobs:
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.0
-          name: "交易员扮演法智能分析平台 v2.1.0 (Windows 64位本地安装版 Setup.exe)"
+          tag_name: v2.1.${{ github.run_number }}
+          make_latest: true
+          name: "交易员扮演法智能分析平台 v2.1.${{ github.run_number }} (Windows 64位本地安装版 Setup.exe)"
           body: |
             ## 交易员扮演法智能分析平台 (Trader Role-Play Analyzer) v2.1.0 — Windows 64位本地专业安装版
 
