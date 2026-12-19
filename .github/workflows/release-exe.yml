@@ -57,7 +57,19 @@ jobs:
           foreach ($p in $protectedPaths) {
             $src = Join-Path $backupDir $p
             if (Test-Path $src) {
+              if (Test-Path $p) {
+                Remove-Item -Path $p -Recurse -Force
+              }
+              $parentDir = Split-Path $p -Parent
+              if ($parentDir) {
+                New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+              }
               Copy-Item -Path $src -Destination $p -Recurse -Force
+            }
+          }
+          foreach ($nested in @("desktop_gui\desktop_gui", "installer\installer")) {
+            if (Test-Path $nested) {
+              Remove-Item -Path $nested -Recurse -Force
             }
           }
           if ((git status --porcelain).Length -gt 0) {
